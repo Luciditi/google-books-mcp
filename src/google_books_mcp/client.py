@@ -107,6 +107,7 @@ def summarize_volume(
         "isbn13": isbn13,
         "isbn10": isbn10,
         "infoLink": vinfo.get("infoLink"),
+        "seriesInfo": vinfo.get("seriesInfo"),
     }
     if include_description and vinfo.get("description"):
         summary["description"] = vinfo["description"]
@@ -149,6 +150,25 @@ def summarize_volume(
                 summary["accessInfo"] = cleaned_access
 
     return {k: v for k, v in summary.items() if v is not None}
+
+
+def summarize_annotation(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Google Books Annotation resource."""
+    fields = (
+        "id",
+        "volumeId",
+        "layerId",
+        "selectedText",
+        "data",
+        "highlightStyle",
+        "pageIds",
+        "created",
+        "updated",
+        "deleted",
+        "clientVersionRanges",
+        "currentVersionRanges",
+    )
+    return {k: raw.get(k) for k in fields if raw.get(k) is not None}
 
 
 def _extract_error_message(response: httpx.Response) -> str:
@@ -751,3 +771,341 @@ class GoogleBooksClient:
         return await self._set_family_sharing(
             "unshare", volume_id=volume_id, doc_id=doc_id
         )
+
+    async def get_series(self, series_ids: list[str]) -> dict[str, Any]:
+        """Retrieve metadata for one or more book series by series ID."""
+        clean_ids = [s.strip() for s in series_ids if s and s.strip()]
+        if not clean_ids:
+            raise ValueError("series_ids must contain at least one non-empty ID.")
+        data = await self._request(
+            "GET",
+            "series/get",
+            params={"series_id": clean_ids},
+        )
+        series = data.get("series") or []
+        return {
+            "totalSeries": len(series),
+            "series": series,
+        }
+
+    async def get_series_membership(
+        self,
+        series_id: str,
+        *,
+        page_size: int | None = None,
+        page_token: str | None = None,
+    ) -> dict[str, Any]:
+        """List volumes belonging to a book series."""
+        clean_id = series_id.strip()
+        if not clean_id:
+            raise ValueError("series_id must not be empty.")
+        if page_size is not None and page_size < 1:
+            raise ValueError("page_size must be >= 1.")
+        clean_token = page_token.strip() if page_token and page_token.strip() else None
+
+        data = await self._request(
+            "GET",
+            "series/membership/get",
+            params={
+                "series_id": clean_id,
+                "page_size": page_size,
+                "page_token": clean_token,
+            },
+        )
+        volumes = [summarize_volume(v) for v in data.get("member") or []]
+        result: dict[str, Any] = {
+            "seriesId": clean_id,
+            "returnedCount": len(volumes),
+            "volumes": volumes,
+        }
+        if data.get("nextPageToken"):
+            result["nextPageToken"] = data["nextPageToken"]
+        return result
+
+    async def list_user_bookshelves(self, user_id: str) -> dict[str, Any]:
+        """List public bookshelves belonging to a specified Google Books user."""
+        clean_user = user_id.strip()
+        if not clean_user:
+            raise ValueError("user_id must not be empty.")
+        safe_user = quote(clean_user, safe="")
+        data = await self._request("GET", f"users/{safe_user}/bookshelves")
+        items = [summarize_shelf(s) for s in data.get("items") or []]
+        return {
+            "userId": clean_user,
+            "totalShelves": len(items),
+            "shelves": items,
+        }
+
+    async def get_user_bookshelf(self, user_id: str, shelf_id: str) -> dict[str, Any]:
+        """Retrieve metadata for a specific public bookshelf of a user."""
+        clean_user = user_id.strip()
+        clean_shelf = shelf_id.strip()
+        if not clean_user or not clean_shelf:
+            raise ValueError("user_id and shelf_id must not be empty.")
+        safe_user = quote(clean_user, safe="")
+        safe_shelf = quote(clean_shelf, safe="")
+        data = await self._request(
+            "GET", f"users/{safe_user}/bookshelves/{safe_shelf}"
+        )
+        return summarize_shelf(data)
+
+    async def list_user_shelf_volumes(
+        self,
+        user_id: str,
+        shelf_id: str,
+        *,
+        max_results: int = 40,
+        start_index: int = 0,
+    ) -> dict[str, Any]:
+        """List volumes on a public bookshelf belonging to another user."""
+        clean_user = user_id.strip()
+        clean_shelf = shelf_id.strip()
+        if not clean_user or not clean_shelf:
+            raise ValueError("user_id and shelf_id must not be empty.")
+        if start_index < 0:
+            raise ValueError("start_index must be >= 0.")
+        clamped_max = max(1, min(40, max_results))
+        safe_user = quote(clean_user, safe="")
+        safe_shelf = quote(clean_shelf, safe="")
+        data = await self._request(
+            "GET",
+            f"users/{safe_user}/bookshelves/{safe_shelf}/volumes",
+            params={"maxResults": clamped_max, "startIndex": start_index},
+        )
+        raw_items = data.get("items") or []
+        volumes = [summarize_volume(v) for v in raw_items]
+        total_items = int(data.get("totalItems", len(volumes)))
+        return {
+            "userId": clean_user,
+            "shelfId": clean_shelf,
+            "totalItems": total_items,
+            "startIndex": start_index,
+            "returnedCount": len(volumes),
+            "hasMore": (start_index + len(volumes)) < total_items,
+            "volumes": volumes,
+        }
+
+    async def add_uploaded_book(
+        self,
+        *,
+        drive_document_id: str | None = None,
+        name: str | None = None,
+        mime_type: str | None = None,
+        upload_client_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Import a user-uploaded EPUB/PDF into Google Play Books."""
+        clean_drive = (
+            drive_document_id.strip()
+            if drive_document_id and drive_document_id.strip()
+            else None
+        )
+        clean_name = name.strip() if name and name.strip() else None
+        clean_mime = mime_type.strip() if mime_type and mime_type.strip() else None
+        clean_token = (
+            upload_client_token.strip()
+            if upload_client_token and upload_client_token.strip()
+            else None
+        )
+        if bool(clean_drive) == bool(clean_token):
+            raise ValueError(
+                "Provide exactly one of drive_document_id or upload_client_token."
+            )
+        if not clean_drive and (clean_name or clean_mime):
+            raise ValueError(
+                "name and mime_type can only be set when drive_document_id is provided."
+            )
+
+        data = await self._request(
+            "POST",
+            "cloudloading/addBook",
+            params={
+                "drive_document_id": clean_drive,
+                "name": clean_name,
+                "mime_type": clean_mime,
+                "upload_client_token": clean_token,
+            },
+        )
+        return {"status": "added", **data}
+
+    async def update_user_settings(
+        self,
+        *,
+        notes_export_enabled: bool | None = None,
+        notes_export_folder_name: str | None = None,
+        notification: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Update Google Books account settings (Drive notes export and/or notifications)."""
+        body: dict[str, Any] = {}
+        clean_folder = (
+            notes_export_folder_name.strip()
+            if notes_export_folder_name and notes_export_folder_name.strip()
+            else None
+        )
+        if notes_export_enabled is not None or clean_folder is not None:
+            notes_export: dict[str, Any] = {}
+            if notes_export_enabled is not None:
+                notes_export["isEnabled"] = notes_export_enabled
+            if clean_folder is not None:
+                notes_export["folderName"] = clean_folder
+            body["notesExport"] = notes_export
+        if notification is not None:
+            body["notification"] = notification
+        if not body:
+            raise ValueError(
+                "Provide at least one setting to update (notes_export_enabled, "
+                "notes_export_folder_name, or notification)."
+            )
+
+        data = await self._request(
+            "POST",
+            "myconfig/updateUserSettings",
+            json_body=body,
+        )
+        result_fields = {
+            k: data[k]
+            for k in ("notesExport", "notification")
+            if k in data and data[k] is not None
+        }
+        return {"status": "updated", **(result_fields or body)}
+
+    async def list_annotations(
+        self,
+        *,
+        volume_id: str | None = None,
+        content_version: str | None = None,
+        layer_id: str | None = None,
+        max_results: int = 40,
+        page_token: str | None = None,
+        show_deleted: bool | None = None,
+        updated_min: str | None = None,
+        updated_max: str | None = None,
+    ) -> dict[str, Any]:
+        """List private annotations (notes, highlights, bookmarks) in mylibrary."""
+        clamped_max = max(1, min(40, max_results))
+        clean_vol = volume_id.strip() if volume_id and volume_id.strip() else None
+        clean_cv = (
+            content_version.strip()
+            if content_version and content_version.strip()
+            else None
+        )
+        clean_layer = layer_id.strip() if layer_id and layer_id.strip() else None
+        clean_page = page_token.strip() if page_token and page_token.strip() else None
+        clean_umin = (
+            updated_min.strip() if updated_min and updated_min.strip() else None
+        )
+        clean_umax = (
+            updated_max.strip() if updated_max and updated_max.strip() else None
+        )
+
+        data = await self._request(
+            "GET",
+            "mylibrary/annotations",
+            params={
+                "volumeId": clean_vol,
+                "contentVersion": clean_cv,
+                "layerId": clean_layer,
+                "maxResults": clamped_max,
+                "pageToken": clean_page,
+                "showDeleted": (
+                    "true" if show_deleted else "false"
+                )
+                if show_deleted is not None
+                else None,
+                "updatedMin": clean_umin,
+                "updatedMax": clean_umax,
+            },
+        )
+        annotations = [summarize_annotation(a) for a in data.get("items") or []]
+        result: dict[str, Any] = {
+            "totalItems": int(data.get("totalItems", len(annotations))),
+            "returnedCount": len(annotations),
+            "annotations": annotations,
+        }
+        if data.get("nextPageToken"):
+            result["nextPageToken"] = data["nextPageToken"]
+        return result
+
+    async def create_annotation(
+        self,
+        volume_id: str,
+        *,
+        layer_id: str = "notes",
+        selected_text: str | None = None,
+        data: str | None = None,
+        highlight_style: str | None = None,
+        client_version_ranges: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create a new annotation (note/highlight) in mylibrary."""
+        clean_vol = volume_id.strip()
+        clean_layer = layer_id.strip()
+        if not clean_vol:
+            raise ValueError("volume_id must not be empty.")
+        if not clean_layer:
+            raise ValueError("layer_id must not be empty.")
+
+        body: dict[str, Any] = {
+            "volumeId": clean_vol,
+            "layerId": clean_layer,
+        }
+        if selected_text is not None:
+            body["selectedText"] = selected_text
+        if data is not None:
+            body["data"] = data
+        if highlight_style is not None and highlight_style.strip():
+            body["highlightStyle"] = highlight_style.strip()
+        if client_version_ranges is not None:
+            body["clientVersionRanges"] = client_version_ranges
+
+        resp = await self._request("POST", "mylibrary/annotations", json_body=body)
+        if resp:
+            return summarize_annotation(resp)
+        return {"status": "created", **body}
+
+    async def update_annotation(
+        self,
+        annotation_id: str,
+        *,
+        selected_text: str | None = None,
+        data: str | None = None,
+        highlight_style: str | None = None,
+        deleted: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update an existing annotation in mylibrary."""
+        clean_id = annotation_id.strip()
+        if not clean_id:
+            raise ValueError("annotation_id must not be empty.")
+
+        body: dict[str, Any] = {}
+        if selected_text is not None:
+            body["selectedText"] = selected_text
+        if data is not None:
+            body["data"] = data
+        if highlight_style is not None and highlight_style.strip():
+            body["highlightStyle"] = highlight_style.strip()
+        if deleted is not None:
+            body["deleted"] = deleted
+        if not body:
+            raise ValueError(
+                "Provide at least one field to update (selected_text, data, "
+                "highlight_style, or deleted)."
+            )
+
+        safe_id = quote(clean_id, safe="")
+        resp = await self._request(
+            "PUT", f"mylibrary/annotations/{safe_id}", json_body=body
+        )
+        if resp:
+            return summarize_annotation(resp)
+        return {"status": "updated", "id": clean_id, **body}
+
+    async def delete_annotation(self, annotation_id: str) -> dict[str, Any]:
+        """Delete an annotation from mylibrary."""
+        clean_id = annotation_id.strip()
+        if not clean_id:
+            raise ValueError("annotation_id must not be empty.")
+        safe_id = quote(clean_id, safe="")
+        await self._request("DELETE", f"mylibrary/annotations/{safe_id}")
+        return {
+            "status": "deleted",
+            "annotationId": clean_id,
+        }

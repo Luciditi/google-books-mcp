@@ -411,6 +411,226 @@ def create_server(
             books.move_volume_in_shelf(shelf_id, volume_id, volume_position)
         )
 
+    @mcp.tool()
+    async def get_series(series_ids: list[str]) -> dict[str, Any]:
+        """Get metadata for one or more book series by series ID.
+
+        Args:
+            series_ids: List of Google Books series IDs (discoverable via volume `seriesInfo`).
+        """
+        return await _run(books.get_series(series_ids))
+
+    @mcp.tool()
+    async def get_series_membership(
+        series_id: str,
+        page_size: int | None = None,
+        page_token: str | None = None,
+    ) -> dict[str, Any]:
+        """List all books belonging to a Google Books series.
+
+        Args:
+            series_id: Google Books series ID.
+            page_size: Optional maximum number of volumes per page.
+            page_token: Optional pagination token from a previous response.
+        """
+        return await _run(
+            books.get_series_membership(
+                series_id,
+                page_size=page_size,
+                page_token=page_token,
+            )
+        )
+
+    @mcp.tool()
+    async def list_user_bookshelves(user_id: str) -> dict[str, Any]:
+        """List public bookshelves belonging to a Google Books user ID.
+
+        Args:
+            user_id: Numeric Google Books user ID.
+        """
+        return await _run(books.list_user_bookshelves(user_id))
+
+    @mcp.tool()
+    async def get_user_bookshelf(user_id: str, shelf_id: str) -> dict[str, Any]:
+        """Get metadata for a specific public bookshelf of another user.
+
+        Args:
+            user_id: Numeric Google Books user ID.
+            shelf_id: Bookshelf ID.
+        """
+        return await _run(books.get_user_bookshelf(user_id, shelf_id))
+
+    @mcp.tool()
+    async def list_user_shelf_volumes(
+        user_id: str,
+        shelf_id: str,
+        max_results: int = 40,
+        start_index: int = 0,
+    ) -> dict[str, Any]:
+        """List volumes on another user's public Google Books bookshelf.
+
+        Args:
+            user_id: Numeric Google Books user ID.
+            shelf_id: Bookshelf ID.
+            max_results: Number of volumes to return per page (1-40, default 40).
+            start_index: Zero-based pagination offset (default 0).
+        """
+        return await _run(
+            books.list_user_shelf_volumes(
+                user_id,
+                shelf_id,
+                max_results=max_results,
+                start_index=start_index,
+            )
+        )
+
+    @mcp.tool()
+    async def add_uploaded_book(
+        drive_document_id: str | None = None,
+        name: str | None = None,
+        mime_type: str | None = None,
+        upload_client_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Import an EPUB or PDF into Google Play Books from Google Drive or an upload token.
+
+        Args:
+            drive_document_id: Google Drive file ID to import (mutually exclusive with upload_client_token).
+            name: Optional document display name (only valid with drive_document_id).
+            mime_type: Optional MIME type, e.g. "application/epub+zip" or "application/pdf" (only with drive_document_id).
+            upload_client_token: Scotty upload token (mutually exclusive with drive_document_id).
+        """
+        return await _run(
+            books.add_uploaded_book(
+                drive_document_id=drive_document_id,
+                name=name,
+                mime_type=mime_type,
+                upload_client_token=upload_client_token,
+            )
+        )
+
+    @mcp.tool()
+    async def update_user_settings(
+        notes_export_enabled: bool | None = None,
+        notes_export_folder_name: str | None = None,
+        notification: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Update your Google Books account settings (Drive notes export and/or notification prefs).
+
+        Args:
+            notes_export_enabled: Enable or disable exporting Play Books notes to Google Drive.
+            notes_export_folder_name: Google Drive folder name used for exported Play Books notes.
+            notification: Optional notification settings object (e.g., {"priceDrop": {"opted_state": "OPTED_IN"}}).
+        """
+        return await _run(
+            books.update_user_settings(
+                notes_export_enabled=notes_export_enabled,
+                notes_export_folder_name=notes_export_folder_name,
+                notification=notification,
+            )
+        )
+
+    @mcp.tool()
+    async def list_annotations(
+        volume_id: str | None = None,
+        content_version: str | None = None,
+        layer_id: str | None = None,
+        max_results: int = 40,
+        page_token: str | None = None,
+        show_deleted: bool | None = None,
+        updated_min: str | None = None,
+        updated_max: str | None = None,
+    ) -> dict[str, Any]:
+        """List private annotations (notes, highlights, bookmarks) in your mylibrary.
+
+        Args:
+            volume_id: Google Books volume ID to filter by.
+            content_version: Volume contentVersion (often required alongside volume_id).
+            layer_id: Optional layer ID (e.g., "notes").
+            max_results: Maximum annotations per page (1-40, default 40).
+            page_token: Optional pagination token.
+            show_deleted: Include deleted annotations if True.
+            updated_min: Optional RFC 3339 lower bound on updated timestamp.
+            updated_max: Optional RFC 3339 upper bound on updated timestamp.
+        """
+        return await _run(
+            books.list_annotations(
+                volume_id=volume_id,
+                content_version=content_version,
+                layer_id=layer_id,
+                max_results=max_results,
+                page_token=page_token,
+                show_deleted=show_deleted,
+                updated_min=updated_min,
+                updated_max=updated_max,
+            )
+        )
+
+    @mcp.tool()
+    async def create_annotation(
+        volume_id: str,
+        layer_id: str = "notes",
+        selected_text: str | None = None,
+        data: str | None = None,
+        highlight_style: str | None = None,
+        client_version_ranges: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create a new annotation (note/highlight) on a volume in mylibrary.
+
+        Args:
+            volume_id: Google Books volume ID.
+            layer_id: Annotation layer ID (default "notes").
+            selected_text: Optional highlighted passage text.
+            data: Optional note/comment text.
+            highlight_style: Optional highlight color/style identifier.
+            client_version_ranges: Optional version/position range object from Google Books.
+        """
+        return await _run(
+            books.create_annotation(
+                volume_id,
+                layer_id=layer_id,
+                selected_text=selected_text,
+                data=data,
+                highlight_style=highlight_style,
+                client_version_ranges=client_version_ranges,
+            )
+        )
+
+    @mcp.tool()
+    async def update_annotation(
+        annotation_id: str,
+        selected_text: str | None = None,
+        data: str | None = None,
+        highlight_style: str | None = None,
+        deleted: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update an existing annotation in mylibrary.
+
+        Args:
+            annotation_id: Annotation ID to update.
+            selected_text: Updated highlighted text.
+            data: Updated note/comment text.
+            highlight_style: Updated highlight style.
+            deleted: Optional deleted flag.
+        """
+        return await _run(
+            books.update_annotation(
+                annotation_id,
+                selected_text=selected_text,
+                data=data,
+                highlight_style=highlight_style,
+                deleted=deleted,
+            )
+        )
+
+    @mcp.tool()
+    async def delete_annotation(annotation_id: str) -> dict[str, Any]:
+        """Delete an annotation from mylibrary.
+
+        Args:
+            annotation_id: Annotation ID to delete.
+        """
+        return await _run(books.delete_annotation(annotation_id))
+
     if clear_enabled:
 
         @mcp.tool()

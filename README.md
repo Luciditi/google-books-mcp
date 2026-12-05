@@ -12,11 +12,14 @@ Local Model Context Protocol (MCP) server for the **Google Books API v1** with O
 * `list_bookshelves` — List your private and public bookshelves (`0` Favorites, `1` Purchased, `2` To Read, `3` Reading Now, `4` Have Read, `5` Reviewed, `6` Recently Viewed, `7` My Google eBooks, `8` Books for You, `9` Browsing History, plus legacy custom shelves).
 * `get_bookshelf` — Get metadata for a single bookshelf by ID.
 * `list_shelf_volumes` — List books on a bookshelf with pagination and `userInfo` (purchase/upload flags, timestamps, review).
+* `list_user_bookshelves` / `get_user_bookshelf` / `list_user_shelf_volumes` — Browse public bookshelves of another Google Books user by `user_id`.
 * `list_uploaded_books` — List user-uploaded EPUB/PDF files (`volumes/useruploaded`).
-* `get_volume` — Fetch full volume metadata plus authenticated `userInfo` and `accessInfo`.
+* `get_volume` — Fetch full volume metadata plus authenticated `userInfo`, `accessInfo`, and `seriesInfo`.
 * `get_associated_volumes` — Fetch books related to a given volume (`end-of-sample`, `end-of-volume`, `related-for-play`).
+* `get_series` / `get_series_membership` — Fetch book series metadata and list volumes belonging to a series.
 * `search_books` — Search the Google Books catalog (`intitle:`, `inauthor:`, `isbn:`, `subject:`, filters, `lang_restrict`, `print_type`, `download`, sorting).
 * `search_my_library` — Auto-paginate and filter across a personal shelf by text query, purchased/uploaded status, or acquisition year in one call.
+* `list_annotations` — List private annotations (notes, highlights, bookmarks) in `mylibrary`.
 * `get_user_settings` — Check Google Books settings (including whether Drive notes export is enabled).
 * `get_family_info` — Check Google Play Family Library membership details.
 * `get_reading_position` — Query the `/mylibrary/readingpositions/{volumeId}` endpoint *(see quirks below)*.
@@ -25,7 +28,10 @@ Local Model Context Protocol (MCP) server for the **Google Books API v1** with O
 * `add_volume_to_shelf` — Add a volume to a bookshelf.
 * `remove_volume_from_shelf` — Remove a volume from a bookshelf.
 * `move_volume_in_shelf` — Reorder a volume within a bookshelf.
+* `add_uploaded_book` — Import an EPUB/PDF into Google Play Books from Google Drive (`drive_document_id`) or an upload token.
 * `update_uploaded_book` — Update title and/or author metadata on an uploaded EPUB/PDF.
+* `create_annotation` / `update_annotation` / `delete_annotation` — Create, update, or delete annotations in `mylibrary`.
+* `update_user_settings` — Enable/disable Drive notes export, change the export folder name, or update notification prefs.
 * `share_with_family` / `unshare_with_family` — Share or unshare an eligible volume with your Google Family Library.
 * `set_reading_position` — Update reading position for a volume *(see quirks below)*.
 * `clear_shelf_volumes` *(gated)* — Clear all volumes from a bookshelf. **Disabled by default**; only exposed and permitted when `GOOGLE_BOOKS_ALLOW_CLEAR_SHELF=true`.

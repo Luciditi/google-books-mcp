@@ -54,6 +54,18 @@ def _mock_client() -> GoogleBooksClient:
                 200,
                 json={"notesExport": {"isEnabled": True, "folderName": "Play Books Notes"}},
             )
+        if request.url.path == "/books/v1/series/get":
+            return httpx.Response(
+                200,
+                json={"series": [{"seriesId": "s1", "title": "Dune Saga"}]},
+            )
+        if request.url.path == "/books/v1/users/42/bookshelves":
+            return httpx.Response(
+                200,
+                json={"items": [{"id": 0, "title": "Favorites", "volumeCount": 1}]},
+            )
+        if request.url.path == "/books/v1/mylibrary/annotations":
+            return httpx.Response(200, json={"totalItems": 0, "items": []})
         if request.url.path.endswith("/clearVolumes") or request.url.path.endswith("/deleteBook"):
             return httpx.Response(204)
         return httpx.Response(200, json={})
@@ -97,9 +109,20 @@ async def test_default_tools_exclude_destructive_tools(
         "get_family_info",
         "share_with_family",
         "unshare_with_family",
+        "get_series",
+        "get_series_membership",
+        "list_user_bookshelves",
+        "get_user_bookshelf",
+        "list_user_shelf_volumes",
+        "add_uploaded_book",
+        "update_user_settings",
+        "list_annotations",
+        "create_annotation",
+        "update_annotation",
+        "delete_annotation",
     }
     assert names == expected_base
-    assert len(names) == 20
+    assert len(names) == 31
     assert "clear_shelf_volumes" not in names
     assert "delete_uploaded_book" not in names
 
@@ -128,7 +151,7 @@ async def test_env_var_true_exposes_and_runs_clear_shelf_volumes(
     server = create_server(client=_mock_client())
     names = {t.name for t in await server.list_tools()}
     assert "clear_shelf_volumes" in names
-    assert len(names) == 21
+    assert len(names) == 32
 
     result = await server.call_tool("clear_shelf_volumes", {"shelf_id": "1001"})
     payload = _extract_payload(result)
@@ -156,7 +179,7 @@ async def test_delete_uploaded_book_env_gate_and_runtime_guard(
     server = create_server(client=_mock_client())
     names = {t.name for t in await server.list_tools()}
     assert "delete_uploaded_book" in names
-    assert len(names) == 21
+    assert len(names) == 32
 
     result = await server.call_tool("delete_uploaded_book", {"volume_id": "up1"})
     assert _extract_payload(result) == {"status": "deleted", "volumeId": "up1"}
@@ -179,6 +202,17 @@ async def test_call_search_my_library_and_user_settings(
 
     settings = _extract_payload(await server.call_tool("get_user_settings", {}))
     assert settings["notesExport"]["isEnabled"] is True
+
+    series = _extract_payload(await server.call_tool("get_series", {"series_ids": ["s1"]}))
+    assert series["series"][0]["title"] == "Dune Saga"
+
+    user_shelves = _extract_payload(
+        await server.call_tool("list_user_bookshelves", {"user_id": "42"})
+    )
+    assert user_shelves["totalShelves"] == 1
+
+    ann = _extract_payload(await server.call_tool("list_annotations", {}))
+    assert ann["returnedCount"] == 0
 
 
 async def test_call_list_bookshelves_tool(monkeypatch: pytest.MonkeyPatch) -> None:

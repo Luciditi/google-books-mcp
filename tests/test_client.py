@@ -441,3 +441,201 @@ async def test_user_settings_and_family_sharing() -> None:
 
     with pytest.raises(ValueError, match="At least one of volume_id or doc_id"):
         await client.share_with_family()
+
+
+async def test_series_and_volume_series_info() -> None:
+    calls: list[tuple[str, list[tuple[str, str]]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.url.path, list(request.url.params.multi_items())))
+        if request.url.path == "/books/v1/volumes/vol1":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "vol1",
+                    "volumeInfo": {
+                        "title": "Dune",
+                        "seriesInfo": {"kind": "books#volume_series_info", "bookDisplayNumber": "1"},
+                    },
+                },
+            )
+        if request.url.path == "/books/v1/series/get":
+            return httpx.Response(
+                200,
+                json={"series": [{"seriesId": "ser1", "title": "Dune Saga"}]},
+            )
+        if request.url.path == "/books/v1/series/membership/get":
+            return httpx.Response(
+                200,
+                json={
+                    "nextPageToken": "tok2",
+                    "member": [{"id": "vol1", "volumeInfo": {"title": "Dune"}}],
+                },
+            )
+        return httpx.Response(200, json={})
+
+    client = _make_client(handler)
+    vol = await client.get_volume("vol1")
+    assert vol["seriesInfo"]["bookDisplayNumber"] == "1"
+
+    ser = await client.get_series(["ser1", "ser2"])
+    assert ser["totalSeries"] == 1
+    assert ser["series"][0]["title"] == "Dune Saga"
+    assert ("series_id", "ser1") in calls[1][1]
+    assert ("series_id", "ser2") in calls[1][1]
+
+    members = await client.get_series_membership("ser1", page_size=10, page_token="tok1")
+    assert members["seriesId"] == "ser1"
+    assert members["returnedCount"] == 1
+    assert members["nextPageToken"] == "tok2"
+    assert members["volumes"][0]["id"] == "vol1"
+
+    with pytest.raises(ValueError, match="at least one non-empty ID"):
+        await client.get_series([])
+
+
+async def test_public_user_bookshelves() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/books/v1/users/12345/bookshelves":
+            return httpx.Response(
+                200,
+                json={"items": [{"id": 0, "title": "Favorites", "volumeCount": 1}]},
+            )
+        if request.url.path == "/books/v1/users/12345/bookshelves/0":
+            return httpx.Response(
+                200,
+                json={"id": 0, "title": "Favorites", "access": "PUBLIC", "volumeCount": 1},
+            )
+        if request.url.path == "/books/v1/users/12345/bookshelves/0/volumes":
+            return httpx.Response(
+                200,
+                json={"totalItems": 1, "items": [{"id": "v9", "volumeInfo": {"title": "1984"}}]},
+            )
+        return httpx.Response(404)
+
+    client = _make_client(handler)
+    shelves = await client.list_user_bookshelves("12345")
+    assert shelves["userId"] == "12345"
+    assert shelves["totalShelves"] == 1
+
+    shelf = await client.get_user_bookshelf("12345", "0")
+    assert shelf["title"] == "Favorites"
+
+    vols = await client.list_user_shelf_volumes("12345", "0")
+    assert vols["userId"] == "12345"
+    assert vols["volumes"][0]["id"] == "v9"
+
+
+async def test_add_uploaded_book_and_update_user_settings() -> None:
+    seen: list[tuple[str, str, dict[str, str], dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode()) if request.content else None
+        seen.append((request.method, request.url.path, dict(request.url.params), body))
+        if request.url.path == "/books/v1/cloudloading/addBook":
+            return httpx.Response(
+                200,
+                json={"volumeId": "up99", "title": "Paper.pdf", "processingState": "COMPLETED"},
+            )
+        if request.url.path == "/books/v1/myconfig/updateUserSettings":
+            return httpx.Response(
+                200,
+                json={
+                    "kind": "books#usersettings",
+                    "notesExport": {"isEnabled": True, "folderName": "Book Notes"},
+                },
+            )
+        return httpx.Response(200, json={})
+
+    client = _make_client(handler)
+    added = await client.add_uploaded_book(
+        drive_document_id="drive123",
+        name="Paper.pdf",
+        mime_type="application/pdf",
+    )
+    assert added["status"] == "added"
+    assert added["volumeId"] == "up99"
+    assert seen[0][2] == {
+        "drive_document_id": "drive123",
+        "name": "Paper.pdf",
+        "mime_type": "application/pdf",
+    }
+
+    with pytest.raises(ValueError, match="exactly one"):
+        await client.add_uploaded_book(drive_document_id="d1", upload_client_token="t1")
+    with pytest.raises(ValueError, match="only be set when drive_document_id"):
+        await client.add_uploaded_book(upload_client_token="t1", name="bad.pdf")
+
+    updated = await client.update_user_settings(
+        notes_export_enabled=True,
+        notes_export_folder_name="Book Notes",
+    )
+    assert updated["status"] == "updated"
+    assert updated["notesExport"]["folderName"] == "Book Notes"
+    assert seen[1][3] == {"notesExport": {"isEnabled": True, "folderName": "Book Notes"}}
+
+    with pytest.raises(ValueError, match="Provide at least one setting"):
+        await client.update_user_settings()
+
+
+async def test_mylibrary_annotations_crud() -> None:
+    seen: list[tuple[str, str, dict[str, str], dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode()) if request.content else None
+        seen.append((request.method, request.url.path, dict(request.url.params), body))
+        if request.method == "GET" and request.url.path == "/books/v1/mylibrary/annotations":
+            return httpx.Response(
+                200,
+                json={
+                    "totalItems": 1,
+                    "items": [
+                        {
+                            "id": "ann1",
+                            "volumeId": "vol1",
+                            "layerId": "notes",
+                            "selectedText": "Quote",
+                            "data": "Note",
+                        }
+                    ],
+                },
+            )
+        if request.method == "POST":
+            return httpx.Response(
+                200,
+                json={"id": "ann2", "volumeId": "vol1", "layerId": "notes", "data": "New"},
+            )
+        if request.method == "PUT":
+            return httpx.Response(
+                200,
+                json={"id": "ann2", "volumeId": "vol1", "layerId": "notes", "data": "Edited"},
+            )
+        return httpx.Response(204)
+
+    client = _make_client(handler)
+    listed = await client.list_annotations(
+        volume_id="vol1", content_version="1.0", show_deleted=False
+    )
+    assert listed["returnedCount"] == 1
+    assert listed["annotations"][0]["selectedText"] == "Quote"
+    assert seen[0][2]["showDeleted"] == "false"
+
+    created = await client.create_annotation("vol1", selected_text="Hello", data="New")
+    assert created["id"] == "ann2"
+    assert seen[1][3] == {
+        "volumeId": "vol1",
+        "layerId": "notes",
+        "selectedText": "Hello",
+        "data": "New",
+    }
+
+    updated = await client.update_annotation("ann2", data="Edited")
+    assert updated["data"] == "Edited"
+    assert seen[2][1] == "/books/v1/mylibrary/annotations/ann2"
+
+    deleted = await client.delete_annotation("ann2")
+    assert deleted == {"status": "deleted", "annotationId": "ann2"}
+    assert seen[3][0] == "DELETE"
+
+    with pytest.raises(ValueError, match="Provide at least one field"):
+        await client.update_annotation("ann2")
