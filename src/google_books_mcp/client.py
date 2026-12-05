@@ -21,6 +21,9 @@ VALID_SEARCH_FILTERS = frozenset(
     {"partial", "full", "free-ebooks", "paid-ebooks", "ebooks"}
 )
 VALID_ORDER_BY = frozenset({"relevance", "newest"})
+VALID_PRINT_TYPES = frozenset({"all", "books", "magazines"})
+VALID_DOWNLOAD_FORMATS = frozenset({"epub"})
+VALID_ASSOCIATIONS = frozenset({"end-of-sample", "end-of-volume", "related-for-play"})
 
 
 class GoogleBooksAPIError(RuntimeError):
@@ -196,6 +199,7 @@ class GoogleBooksClient:
         method: str,
         path: str,
         params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         token = await asyncio.to_thread(self._token_provider)
         url = f"{self._base_url}/{path.lstrip('/')}"
@@ -213,6 +217,7 @@ class GoogleBooksClient:
                 method,
                 url,
                 params=clean_params or None,
+                json=json_body,
                 headers=headers,
             )
 
@@ -295,6 +300,9 @@ class GoogleBooksClient:
         start_index: int = 0,
         filter: str | None = None,
         order_by: str | None = None,
+        lang_restrict: str | None = None,
+        print_type: str | None = None,
+        download: str | None = None,
     ) -> dict[str, Any]:
         """Search Google Books volumes."""
         if not query.strip():
@@ -309,8 +317,17 @@ class GoogleBooksClient:
             raise ValueError(
                 f"Invalid order_by '{order_by}'. Allowed: {sorted(VALID_ORDER_BY)}"
             )
+        if print_type is not None and print_type not in VALID_PRINT_TYPES:
+            raise ValueError(
+                f"Invalid print_type '{print_type}'. Allowed: {sorted(VALID_PRINT_TYPES)}"
+            )
+        if download is not None and download not in VALID_DOWNLOAD_FORMATS:
+            raise ValueError(
+                f"Invalid download '{download}'. Allowed: {sorted(VALID_DOWNLOAD_FORMATS)}"
+            )
 
         clamped_max = max(1, min(40, max_results))
+        clean_lang = lang_restrict.strip() if lang_restrict and lang_restrict.strip() else None
         data = await self._request(
             "GET",
             "volumes",
@@ -320,6 +337,9 @@ class GoogleBooksClient:
                 "startIndex": start_index,
                 "filter": filter,
                 "orderBy": order_by,
+                "langRestrict": clean_lang,
+                "printType": print_type,
+                "download": download,
             },
         )
         raw_items = data.get("items") or []
@@ -464,3 +484,270 @@ class GoogleBooksClient:
             "status": "cleared",
             "shelfId": shelf_id.strip(),
         }
+
+    async def list_uploaded_books(
+        self,
+        *,
+        max_results: int = 40,
+        start_index: int = 0,
+        processing_state: str | None = None,
+    ) -> dict[str, Any]:
+        """List user-uploaded EPUBs/PDFs in the authenticated account."""
+        if start_index < 0:
+            raise ValueError("start_index must be >= 0.")
+        clamped_max = max(1, min(40, max_results))
+        clean_state = (
+            processing_state.strip()
+            if processing_state and processing_state.strip()
+            else None
+        )
+        data = await self._request(
+            "GET",
+            "volumes/useruploaded",
+            params={
+                "maxResults": clamped_max,
+                "startIndex": start_index,
+                "processingState": clean_state,
+            },
+        )
+        raw_items = data.get("items") or []
+        volumes = [summarize_volume(v) for v in raw_items]
+        total_items = int(data.get("totalItems", len(volumes)))
+        return {
+            "totalItems": total_items,
+            "startIndex": start_index,
+            "returnedCount": len(volumes),
+            "hasMore": (start_index + len(volumes)) < total_items,
+            "volumes": volumes,
+        }
+
+    async def update_uploaded_book(
+        self,
+        volume_id: str,
+        *,
+        title: str | None = None,
+        author: str | None = None,
+    ) -> dict[str, Any]:
+        """Update title and/or author metadata for a user-uploaded volume."""
+        clean_id = volume_id.strip()
+        if not clean_id:
+            raise ValueError("volume_id must not be empty.")
+        clean_title = title.strip() if title and title.strip() else None
+        clean_author = author.strip() if author and author.strip() else None
+        if not clean_title and not clean_author:
+            raise ValueError("At least one of title or author must be provided.")
+
+        body: dict[str, Any] = {"volumeId": clean_id}
+        if clean_title:
+            body["title"] = clean_title
+        if clean_author:
+            body["author"] = clean_author
+
+        await self._request("POST", "cloudloading/updateBook", json_body=body)
+        return {
+            "status": "updated",
+            **body,
+        }
+
+    async def delete_uploaded_book(self, volume_id: str) -> dict[str, Any]:
+        """Delete a user-uploaded book and its contents."""
+        clean_id = volume_id.strip()
+        if not clean_id:
+            raise ValueError("volume_id must not be empty.")
+        await self._request(
+            "POST",
+            "cloudloading/deleteBook",
+            params={"volumeId": clean_id},
+        )
+        return {
+            "status": "deleted",
+            "volumeId": clean_id,
+        }
+
+    async def get_associated_volumes(
+        self,
+        volume_id: str,
+        *,
+        association: str | None = None,
+    ) -> dict[str, Any]:
+        """Retrieve volumes related to or associated with a given volume."""
+        clean_id = volume_id.strip()
+        if not clean_id:
+            raise ValueError("volume_id must not be empty.")
+        if association is not None and association not in VALID_ASSOCIATIONS:
+            raise ValueError(
+                f"Invalid association '{association}'. Allowed: {sorted(VALID_ASSOCIATIONS)}"
+            )
+        safe_vol = quote(clean_id, safe="")
+        data = await self._request(
+            "GET",
+            f"volumes/{safe_vol}/associated",
+            params={"association": association},
+        )
+        raw_items = data.get("items") or []
+        volumes = [summarize_volume(v) for v in raw_items]
+        total_items = int(data.get("totalItems", len(volumes)))
+        return {
+            "volumeId": clean_id,
+            "totalItems": total_items,
+            "returnedCount": len(volumes),
+            "volumes": volumes,
+        }
+
+    async def search_my_library(
+        self,
+        query: str = "",
+        *,
+        shelf_id: str = "7",
+        only_purchased: bool = False,
+        only_uploaded: bool = False,
+        year: str | None = None,
+        max_matches: int = 50,
+        max_pages: int = 15,
+    ) -> dict[str, Any]:
+        """Auto-paginate a personal shelf and filter volumes by text, type, or year."""
+        if only_purchased and only_uploaded:
+            raise ValueError("only_purchased and only_uploaded cannot both be True.")
+        if max_matches < 1:
+            raise ValueError("max_matches must be >= 1.")
+        if max_pages < 1 or max_pages > 50:
+            raise ValueError("max_pages must be between 1 and 50.")
+
+        clean_shelf = shelf_id.strip()
+        if not clean_shelf:
+            raise ValueError("shelf_id must not be empty.")
+        clean_query = query.strip().lower()
+        clean_year = year.strip() if year and year.strip() else None
+
+        seen_ids: set[str] = set()
+        matches: list[dict[str, Any]] = []
+        truncated = False
+        start_index = 0
+
+        for _ in range(max_pages):
+            if only_uploaded and clean_shelf == "7":
+                page = await self.list_uploaded_books(
+                    max_results=40, start_index=start_index
+                )
+            else:
+                page = await self.list_shelf_volumes(
+                    clean_shelf, max_results=40, start_index=start_index
+                )
+
+            page_volumes = page.get("volumes") or []
+            if not page_volumes:
+                break
+
+            new_in_page = 0
+            for vol in page_volumes:
+                vid = vol.get("id")
+                if vid:
+                    if vid in seen_ids:
+                        continue
+                    seen_ids.add(vid)
+                new_in_page += 1
+
+                uinfo = vol.get("userInfo") or {}
+                if only_purchased and not (
+                    uinfo.get("isPurchased") is True and not uinfo.get("isUploaded")
+                ):
+                    continue
+                if only_uploaded and uinfo.get("isUploaded") is not True:
+                    continue
+                if clean_year:
+                    ts = uinfo.get("acquiredTime") or uinfo.get("updated") or ""
+                    if not ts.startswith(clean_year):
+                        continue
+                if clean_query:
+                    haystack_parts = [
+                        vol.get("title") or "",
+                        vol.get("subtitle") or "",
+                        " ".join(vol.get("authors") or []),
+                        " ".join(vol.get("categories") or []),
+                        vol.get("publisher") or "",
+                        vol.get("isbn13") or "",
+                        vol.get("isbn10") or "",
+                    ]
+                    if clean_query not in " ".join(haystack_parts).lower():
+                        continue
+
+                matches.append(vol)
+                if len(matches) >= max_matches:
+                    truncated = True
+                    break
+
+            if truncated or new_in_page == 0 or not page.get("hasMore"):
+                break
+            start_index += len(page_volumes)
+
+        return {
+            "shelfId": clean_shelf,
+            "query": query.strip(),
+            "scannedCount": len(seen_ids),
+            "matchCount": len(matches),
+            "truncated": truncated,
+            "volumes": matches,
+        }
+
+    async def get_user_settings(self) -> dict[str, Any]:
+        """Retrieve the authenticated user's Google Books settings."""
+        data = await self._request("GET", "myconfig/getUserSettings")
+        return {
+            k: data[k]
+            for k in ("notesExport", "notification")
+            if k in data and data[k] is not None
+        }
+
+    async def get_family_info(self) -> dict[str, Any]:
+        """Retrieve Google Play Family Library membership info for the account."""
+        data = await self._request("GET", "familysharing/getFamilyInfo")
+        if "membership" in data and data["membership"] is not None:
+            return {"membership": data["membership"]}
+        return {}
+
+    async def _set_family_sharing(
+        self,
+        action: str,
+        *,
+        volume_id: str | None = None,
+        doc_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean_vol = volume_id.strip() if volume_id and volume_id.strip() else None
+        clean_doc = doc_id.strip() if doc_id and doc_id.strip() else None
+        if not clean_vol and not clean_doc:
+            raise ValueError("At least one of volume_id or doc_id must be provided.")
+        await self._request(
+            "POST",
+            f"familysharing/{action}",
+            params={"volumeId": clean_vol, "docId": clean_doc},
+        )
+        result: dict[str, Any] = {
+            "status": "shared" if action == "share" else "unshared",
+        }
+        if clean_vol:
+            result["volumeId"] = clean_vol
+        if clean_doc:
+            result["docId"] = clean_doc
+        return result
+
+    async def share_with_family(
+        self,
+        *,
+        volume_id: str | None = None,
+        doc_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Share an eligible volume with the user's Google Family Library."""
+        return await self._set_family_sharing(
+            "share", volume_id=volume_id, doc_id=doc_id
+        )
+
+    async def unshare_with_family(
+        self,
+        *,
+        volume_id: str | None = None,
+        doc_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Stop sharing a volume with the user's Google Family Library."""
+        return await self._set_family_sharing(
+            "unshare", volume_id=volume_id, doc_id=doc_id
+        )

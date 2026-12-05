@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -148,16 +150,30 @@ async def test_search_books_params_and_validation() -> None:
         assert request.url.params["q"] == "intitle:Dune"
         assert request.url.params["filter"] == "ebooks"
         assert request.url.params["orderBy"] == "relevance"
+        assert request.url.params["langRestrict"] == "en"
+        assert request.url.params["printType"] == "books"
+        assert request.url.params["download"] == "epub"
         return httpx.Response(200, json={"totalItems": 1, "items": [{"id": "v1", "volumeInfo": {"title": "Dune"}}]})
 
     client = _make_client(handler)
-    res = await client.search_books("intitle:Dune", filter="ebooks", order_by="relevance")
+    res = await client.search_books(
+        "intitle:Dune",
+        filter="ebooks",
+        order_by="relevance",
+        lang_restrict="en",
+        print_type="books",
+        download="epub",
+    )
     assert res["returnedCount"] == 1
 
     with pytest.raises(ValueError, match="Invalid filter"):
         await client.search_books("Dune", filter="bad-filter")
     with pytest.raises(ValueError, match="Invalid order_by"):
         await client.search_books("Dune", order_by="bad-order")
+    with pytest.raises(ValueError, match="Invalid print_type"):
+        await client.search_books("Dune", print_type="comics")
+    with pytest.raises(ValueError, match="Invalid download"):
+        await client.search_books("Dune", download="pdf")
 
 
 async def test_get_and_set_reading_position() -> None:
@@ -240,3 +256,188 @@ async def test_http_error_parsing() -> None:
         await client.list_bookshelves()
     assert exc_info.value.status_code == 403
     assert "accessNotConfigured" in exc_info.value.message
+
+
+async def test_list_uploaded_update_and_delete_book() -> None:
+    seen: list[tuple[str, str, dict[str, str], dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode()) if request.content else None
+        seen.append((request.method, request.url.path, dict(request.url.params), body))
+        if request.url.path == "/books/v1/volumes/useruploaded":
+            return httpx.Response(
+                200,
+                json={
+                    "totalItems": 1,
+                    "items": [
+                        {
+                            "id": "up1",
+                            "volumeInfo": {"title": "My Notes.pdf"},
+                            "userInfo": {"isPurchased": True, "isUploaded": True},
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(200, json={})
+
+    client = _make_client(handler)
+    listed = await client.list_uploaded_books(
+        max_results=10, start_index=0, processing_state="COMPLETED"
+    )
+    assert listed["totalItems"] == 1
+    assert listed["volumes"][0]["id"] == "up1"
+
+    updated = await client.update_uploaded_book("up1", title="Clean Title", author="Author A")
+    assert updated == {
+        "status": "updated",
+        "volumeId": "up1",
+        "title": "Clean Title",
+        "author": "Author A",
+    }
+
+    deleted = await client.delete_uploaded_book("up1")
+    assert deleted == {"status": "deleted", "volumeId": "up1"}
+
+    assert seen[0][2] == {
+        "maxResults": "10",
+        "startIndex": "0",
+        "processingState": "COMPLETED",
+    }
+    assert seen[1][1] == "/books/v1/cloudloading/updateBook"
+    assert seen[1][3] == {"volumeId": "up1", "title": "Clean Title", "author": "Author A"}
+    assert seen[2][1] == "/books/v1/cloudloading/deleteBook"
+    assert seen[2][2] == {"volumeId": "up1"}
+
+    with pytest.raises(ValueError, match="At least one of title or author"):
+        await client.update_uploaded_book("up1")
+
+
+async def test_get_associated_volumes() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/books/v1/volumes/vol1/associated"
+        assert request.url.params["association"] == "related-for-play"
+        return httpx.Response(
+            200,
+            json={"totalItems": 1, "items": [{"id": "rel1", "volumeInfo": {"title": "Related Book"}}]},
+        )
+
+    client = _make_client(handler)
+    res = await client.get_associated_volumes("vol1", association="related-for-play")
+    assert res["volumeId"] == "vol1"
+    assert res["volumes"][0]["id"] == "rel1"
+
+    with pytest.raises(ValueError, match="Invalid association"):
+        await client.get_associated_volumes("vol1", association="unknown")
+
+
+async def test_search_my_library_pagination_dedup_and_filters() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        start = int(request.url.params["startIndex"])
+        if start == 0:
+            return httpx.Response(
+                200,
+                json={
+                    "totalItems": 4,
+                    "items": [
+                        {
+                            "id": "b1",
+                            "volumeInfo": {"title": "Homo Deus", "authors": ["Yuval Noah Harari"]},
+                            "userInfo": {
+                                "isPurchased": True,
+                                "acquiredTime": "2026-02-23T00:00:00Z",
+                            },
+                        },
+                        {
+                            "id": "b2",
+                            "volumeInfo": {"title": "Neuromancer.pdf"},
+                            "userInfo": {
+                                "isPurchased": True,
+                                "isUploaded": True,
+                                "acquiredTime": "2025-09-22T00:00:00Z",
+                            },
+                        },
+                    ],
+                },
+            )
+        # Second page includes a duplicate ID ("b2") to verify deduplication & early-stop
+        return httpx.Response(
+            200,
+            json={
+                "totalItems": 4,
+                "items": [
+                    {
+                        "id": "b2",
+                        "volumeInfo": {"title": "Neuromancer.pdf"},
+                        "userInfo": {"isPurchased": True, "isUploaded": True},
+                    },
+                    {
+                        "id": "b3",
+                        "volumeInfo": {"title": "Attachment Theory", "authors": ["Thais Gibson"]},
+                        "userInfo": {
+                            "isPurchased": True,
+                            "acquiredTime": "2026-08-30T00:00:00Z",
+                        },
+                    },
+                ],
+            },
+        )
+
+    client = _make_client(handler)
+    all_2026 = await client.search_my_library("", shelf_id="7", only_purchased=True, year="2026")
+    assert all_2026["scannedCount"] == 3
+    assert all_2026["matchCount"] == 2
+    assert [v["id"] for v in all_2026["volumes"]] == ["b1", "b3"]
+
+    by_author = await client.search_my_library("harari", shelf_id="7")
+    assert by_author["matchCount"] == 1
+    assert by_author["volumes"][0]["id"] == "b1"
+
+    with pytest.raises(ValueError, match="cannot both be True"):
+        await client.search_my_library("x", only_purchased=True, only_uploaded=True)
+
+
+async def test_user_settings_and_family_sharing() -> None:
+    calls: list[tuple[str, str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path, dict(request.url.params)))
+        if request.url.path == "/books/v1/myconfig/getUserSettings":
+            return httpx.Response(
+                200,
+                json={
+                    "kind": "books#usersettings",
+                    "notesExport": {"isEnabled": True, "folderName": "Play Books Notes"},
+                    "notification": {"priceDrop": {"opted_state": "OPTED_OUT"}},
+                },
+            )
+        if request.url.path == "/books/v1/familysharing/getFamilyInfo":
+            return httpx.Response(
+                200,
+                json={
+                    "kind": "books#familyInfo",
+                    "membership": {"isInFamily": True, "role": "FAMILY_MANAGER"},
+                },
+            )
+        return httpx.Response(200, json={})
+
+    client = _make_client(handler)
+    settings = await client.get_user_settings()
+    assert settings["notesExport"]["folderName"] == "Play Books Notes"
+    assert "kind" not in settings
+
+    fam = await client.get_family_info()
+    assert fam["membership"]["role"] == "FAMILY_MANAGER"
+
+    shared = await client.share_with_family(volume_id="v1")
+    unshared = await client.unshare_with_family(volume_id="v1", doc_id="d1")
+    assert shared == {"status": "shared", "volumeId": "v1"}
+    assert unshared == {"status": "unshared", "volumeId": "v1", "docId": "d1"}
+    assert calls[2] == ("POST", "/books/v1/familysharing/share", {"volumeId": "v1"})
+    assert calls[3] == (
+        "POST",
+        "/books/v1/familysharing/unshare",
+        {"volumeId": "v1", "docId": "d1"},
+    )
+
+    with pytest.raises(ValueError, match="At least one of volume_id or doc_id"):
+        await client.share_with_family()

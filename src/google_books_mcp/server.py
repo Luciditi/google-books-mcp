@@ -22,18 +22,29 @@ from google_books_mcp.auth import (
 from google_books_mcp.client import GoogleBooksAPIError, GoogleBooksClient
 
 ALLOW_CLEAR_SHELF_ENV = "GOOGLE_BOOKS_ALLOW_CLEAR_SHELF"
+ALLOW_DELETE_UPLOADED_ENV = "GOOGLE_BOOKS_ALLOW_DELETE_UPLOADED"
+
+
+def _is_truthy_env(name: str) -> bool:
+    raw = os.environ.get(name, "false").strip().lower()
+    return raw in {"1", "true", "yes"}
 
 
 def is_clear_shelf_enabled() -> bool:
     """Return True only if GOOGLE_BOOKS_ALLOW_CLEAR_SHELF is set to a truthy value."""
-    raw = os.environ.get(ALLOW_CLEAR_SHELF_ENV, "false").strip().lower()
-    return raw in {"1", "true", "yes"}
+    return _is_truthy_env(ALLOW_CLEAR_SHELF_ENV)
+
+
+def is_delete_uploaded_enabled() -> bool:
+    """Return True only if GOOGLE_BOOKS_ALLOW_DELETE_UPLOADED is set to a truthy value."""
+    return _is_truthy_env(ALLOW_DELETE_UPLOADED_ENV)
 
 
 def create_server(
     client: GoogleBooksClient | None = None,
     *,
     allow_clear_shelf: bool | None = None,
+    allow_delete_uploaded: bool | None = None,
     auth_manager: BackgroundOAuthManager | None = None,
 ) -> MCPServer:
     """Create and configure the Google Books MCPServer instance."""
@@ -41,6 +52,11 @@ def create_server(
     manager = auth_manager or BackgroundOAuthManager()
     clear_enabled = (
         is_clear_shelf_enabled() if allow_clear_shelf is None else allow_clear_shelf
+    )
+    delete_enabled = (
+        is_delete_uploaded_enabled()
+        if allow_delete_uploaded is None
+        else allow_delete_uploaded
     )
 
     mcp = MCPServer("google-books")
@@ -147,6 +163,9 @@ def create_server(
         start_index: int = 0,
         filter: str | None = None,
         order_by: str | None = None,
+        lang_restrict: str | None = None,
+        print_type: str | None = None,
+        download: str | None = None,
     ) -> dict[str, Any]:
         """Search the Google Books catalog.
 
@@ -156,6 +175,9 @@ def create_server(
             start_index: Zero-based pagination offset (default 0).
             filter: Optional filter: partial, full, free-ebooks, paid-ebooks, or ebooks.
             order_by: Optional sort order: relevance or newest.
+            lang_restrict: Optional ISO-639-1 two-letter language code (e.g., "en").
+            print_type: Optional publication type: all, books, or magazines.
+            download: Optional format filter: "epub" for downloadable EPUBs.
         """
         return await _run(
             books.search_books(
@@ -164,7 +186,139 @@ def create_server(
                 start_index=start_index,
                 filter=filter,
                 order_by=order_by,
+                lang_restrict=lang_restrict,
+                print_type=print_type,
+                download=download,
             )
+        )
+
+    @mcp.tool()
+    async def list_uploaded_books(
+        max_results: int = 40,
+        start_index: int = 0,
+        processing_state: str | None = None,
+    ) -> dict[str, Any]:
+        """List your user-uploaded EPUB and PDF files in Google Play Books.
+
+        Args:
+            max_results: Number of volumes to return per page (1-40, default 40).
+            start_index: Zero-based pagination offset (default 0).
+            processing_state: Optional upload processing state filter.
+        """
+        return await _run(
+            books.list_uploaded_books(
+                max_results=max_results,
+                start_index=start_index,
+                processing_state=processing_state,
+            )
+        )
+
+    @mcp.tool()
+    async def update_uploaded_book(
+        volume_id: str,
+        title: str | None = None,
+        author: str | None = None,
+    ) -> dict[str, Any]:
+        """Update title and/or author metadata for a user-uploaded book.
+
+        Args:
+            volume_id: Google Books volume ID of the uploaded book.
+            title: New title to set (optional if author is provided).
+            author: New author string to set (optional if title is provided).
+        """
+        return await _run(
+            books.update_uploaded_book(volume_id, title=title, author=author)
+        )
+
+    @mcp.tool()
+    async def get_associated_volumes(
+        volume_id: str,
+        association: str | None = None,
+    ) -> dict[str, Any]:
+        """Get books related to or associated with a given volume.
+
+        Args:
+            volume_id: Google Books volume ID.
+            association: Optional association type: end-of-sample, end-of-volume, or related-for-play.
+        """
+        return await _run(
+            books.get_associated_volumes(volume_id, association=association)
+        )
+
+    @mcp.tool()
+    async def search_my_library(
+        query: str = "",
+        shelf_id: str = "7",
+        only_purchased: bool = False,
+        only_uploaded: bool = False,
+        year: str | None = None,
+        max_matches: int = 50,
+    ) -> dict[str, Any]:
+        """Search and filter across your personal Play Books library in one call.
+
+        Auto-paginates and deduplicates volumes from the target shelf (defaults to
+        shelf "7" My Google eBooks, which contains both Play Store purchases and
+        uploaded EPUBs/PDFs).
+
+        Args:
+            query: Case-insensitive text filter matched against title, subtitle,
+                authors, categories, publisher, and ISBNs (empty string matches all).
+            shelf_id: Shelf ID to scan (default "7" My Google eBooks; "1" Purchased,
+                "4" Have Read, etc.).
+            only_purchased: Restrict to Play Store purchases (excludes uploads).
+            only_uploaded: Restrict to user-uploaded EPUBs/PDFs.
+            year: Optional acquisition/update year prefix (e.g., "2026").
+            max_matches: Maximum matching volumes to return (default 50).
+        """
+        return await _run(
+            books.search_my_library(
+                query,
+                shelf_id=shelf_id,
+                only_purchased=only_purchased,
+                only_uploaded=only_uploaded,
+                year=year,
+                max_matches=max_matches,
+            )
+        )
+
+    @mcp.tool()
+    async def get_user_settings() -> dict[str, Any]:
+        """Get your Google Books account settings (including Drive notes export status and notification prefs)."""
+        return await _run(books.get_user_settings())
+
+    @mcp.tool()
+    async def get_family_info() -> dict[str, Any]:
+        """Get Google Play Family Library membership details for your account."""
+        return await _run(books.get_family_info())
+
+    @mcp.tool()
+    async def share_with_family(
+        volume_id: str | None = None,
+        doc_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Share an eligible purchased volume with your Google Family Library.
+
+        Args:
+            volume_id: Google Books volume ID (at least one of volume_id or doc_id required).
+            doc_id: Document ID associated with the volume.
+        """
+        return await _run(
+            books.share_with_family(volume_id=volume_id, doc_id=doc_id)
+        )
+
+    @mcp.tool()
+    async def unshare_with_family(
+        volume_id: str | None = None,
+        doc_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Stop sharing a volume with your Google Family Library.
+
+        Args:
+            volume_id: Google Books volume ID (at least one of volume_id or doc_id required).
+            doc_id: Document ID associated with the volume.
+        """
+        return await _run(
+            books.unshare_with_family(volume_id=volume_id, doc_id=doc_id)
         )
 
     @mcp.tool()
@@ -273,6 +427,24 @@ def create_server(
                     f"clear_shelf_volumes is disabled. Set {ALLOW_CLEAR_SHELF_ENV}=true to enable."
                 )
             return await _run(books.clear_shelf_volumes(shelf_id))
+
+    if delete_enabled:
+
+        @mcp.tool()
+        async def delete_uploaded_book(volume_id: str) -> dict[str, Any]:
+            """DESTRUCTIVE: Permanently delete a user-uploaded book from Google Play Books.
+
+            Only available when GOOGLE_BOOKS_ALLOW_DELETE_UPLOADED=true.
+
+            Args:
+                volume_id: Google Books volume ID of the uploaded book to delete.
+            """
+            if allow_delete_uploaded is None and not is_delete_uploaded_enabled():
+                raise ToolError(
+                    "delete_uploaded_book is disabled. "
+                    f"Set {ALLOW_DELETE_UPLOADED_ENV}=true to enable."
+                )
+            return await _run(books.delete_uploaded_book(volume_id))
 
     return mcp
 

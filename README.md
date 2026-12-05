@@ -12,16 +12,24 @@ Local Model Context Protocol (MCP) server for the **Google Books API v1** with O
 * `list_bookshelves` — List your private and public bookshelves (`0` Favorites, `1` Purchased, `2` To Read, `3` Reading Now, `4` Have Read, `5` Reviewed, `6` Recently Viewed, `7` My Google eBooks, `8` Books for You, `9` Browsing History, plus legacy custom shelves).
 * `get_bookshelf` — Get metadata for a single bookshelf by ID.
 * `list_shelf_volumes` — List books on a bookshelf with pagination and `userInfo` (purchase/upload flags, timestamps, review).
+* `list_uploaded_books` — List user-uploaded EPUB/PDF files (`volumes/useruploaded`).
 * `get_volume` — Fetch full volume metadata plus authenticated `userInfo` and `accessInfo`.
-* `search_books` — Search the Google Books catalog (`intitle:`, `inauthor:`, `isbn:`, `subject:`, filters, sorting).
+* `get_associated_volumes` — Fetch books related to a given volume (`end-of-sample`, `end-of-volume`, `related-for-play`).
+* `search_books` — Search the Google Books catalog (`intitle:`, `inauthor:`, `isbn:`, `subject:`, filters, `lang_restrict`, `print_type`, `download`, sorting).
+* `search_my_library` — Auto-paginate and filter across a personal shelf by text query, purchased/uploaded status, or acquisition year in one call.
+* `get_user_settings` — Check Google Books settings (including whether Drive notes export is enabled).
+* `get_family_info` — Check Google Play Family Library membership details.
 * `get_reading_position` — Query the `/mylibrary/readingpositions/{volumeId}` endpoint *(see quirks below)*.
 
 ### Write Tools
 * `add_volume_to_shelf` — Add a volume to a bookshelf.
 * `remove_volume_from_shelf` — Remove a volume from a bookshelf.
 * `move_volume_in_shelf` — Reorder a volume within a bookshelf.
+* `update_uploaded_book` — Update title and/or author metadata on an uploaded EPUB/PDF.
+* `share_with_family` / `unshare_with_family` — Share or unshare an eligible volume with your Google Family Library.
 * `set_reading_position` — Update reading position for a volume *(see quirks below)*.
 * `clear_shelf_volumes` *(gated)* — Clear all volumes from a bookshelf. **Disabled by default**; only exposed and permitted when `GOOGLE_BOOKS_ALLOW_CLEAR_SHELF=true`.
+* `delete_uploaded_book` *(gated)* — Permanently delete a user-uploaded book. **Disabled by default**; only exposed and permitted when `GOOGLE_BOOKS_ALLOW_DELETE_UPLOADED=true`.
 
 ## Prerequisites
 
@@ -66,7 +74,8 @@ Add the server to your MCP client configuration (stdio transport):
       "env": {
         "GOOGLE_OAUTH_CLIENT_ID": "<your-client-id>",
         "GOOGLE_OAUTH_CLIENT_SECRET": "<your-client-secret>",
-        "GOOGLE_BOOKS_ALLOW_CLEAR_SHELF": "false"
+        "GOOGLE_BOOKS_ALLOW_CLEAR_SHELF": "false",
+        "GOOGLE_BOOKS_ALLOW_DELETE_UPLOADED": "false"
       }
     }
   }
@@ -105,6 +114,7 @@ uv run --frozen --directory /path/to/google-books-mcp google-books-mcp status
 | `GOOGLE_OAUTH_CLIENT_SECRET` | Yes | — | Google OAuth Desktop Client Secret |
 | `GOOGLE_BOOKS_CREDENTIALS_DIR` | No | `$XDG_CONFIG_HOME/google-books-mcp` or `~/.config/google-books-mcp` | Directory storing `token.json` (`0600`) |
 | `GOOGLE_BOOKS_ALLOW_CLEAR_SHELF` | No | `false` | Set to `true` to expose and allow `clear_shelf_volumes` |
+| `GOOGLE_BOOKS_ALLOW_DELETE_UPLOADED` | No | `false` | Set to `true` to expose and allow `delete_uploaded_book` |
 
 ## Known Google Books API Quirks
 

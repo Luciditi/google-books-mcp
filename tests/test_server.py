@@ -13,7 +13,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from google_books_mcp import auth
 from google_books_mcp.auth import BackgroundOAuthManager
 from google_books_mcp.client import GoogleBooksClient
-from google_books_mcp.server import ALLOW_CLEAR_SHELF_ENV, create_server, is_clear_shelf_enabled
+from google_books_mcp.server import (
+    ALLOW_CLEAR_SHELF_ENV,
+    ALLOW_DELETE_UPLOADED_ENV,
+    create_server,
+    is_clear_shelf_enabled,
+    is_delete_uploaded_enabled,
+)
 
 
 def _extract_payload(result: Any) -> dict[str, Any]:
@@ -29,7 +35,26 @@ def _mock_client() -> GoogleBooksClient:
                 200,
                 json={"items": [{"id": 3, "title": "Reading now", "volumeCount": 1}]},
             )
-        if request.url.path.endswith("/clearVolumes"):
+        if request.url.path == "/books/v1/mylibrary/bookshelves/7/volumes":
+            return httpx.Response(
+                200,
+                json={
+                    "totalItems": 1,
+                    "items": [
+                        {
+                            "id": "v1",
+                            "volumeInfo": {"title": "Homo Deus"},
+                            "userInfo": {"isPurchased": True, "acquiredTime": "2026-02-23T00:00:00Z"},
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/books/v1/myconfig/getUserSettings":
+            return httpx.Response(
+                200,
+                json={"notesExport": {"isEnabled": True, "folderName": "Play Books Notes"}},
+            )
+        if request.url.path.endswith("/clearVolumes") or request.url.path.endswith("/deleteBook"):
             return httpx.Response(204)
         return httpx.Response(200, json={})
 
@@ -39,11 +64,13 @@ def _mock_client() -> GoogleBooksClient:
     )
 
 
-async def test_default_tools_exclude_clear_shelf_volumes(
+async def test_default_tools_exclude_destructive_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(ALLOW_CLEAR_SHELF_ENV, raising=False)
+    monkeypatch.delenv(ALLOW_DELETE_UPLOADED_ENV, raising=False)
     assert is_clear_shelf_enabled() is False
+    assert is_delete_uploaded_enabled() is False
 
     server = create_server(client=_mock_client())
     tools = await server.list_tools()
@@ -62,32 +89,46 @@ async def test_default_tools_exclude_clear_shelf_volumes(
         "add_volume_to_shelf",
         "remove_volume_from_shelf",
         "move_volume_in_shelf",
+        "list_uploaded_books",
+        "update_uploaded_book",
+        "get_associated_volumes",
+        "search_my_library",
+        "get_user_settings",
+        "get_family_info",
+        "share_with_family",
+        "unshare_with_family",
     }
     assert names == expected_base
+    assert len(names) == 20
     assert "clear_shelf_volumes" not in names
+    assert "delete_uploaded_book" not in names
 
 
 async def test_env_var_false_excludes_clear_shelf_volumes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(ALLOW_CLEAR_SHELF_ENV, "false")
+    monkeypatch.setenv(ALLOW_DELETE_UPLOADED_ENV, "false")
     assert is_clear_shelf_enabled() is False
+    assert is_delete_uploaded_enabled() is False
 
     server = create_server(client=_mock_client())
     names = {t.name for t in await server.list_tools()}
     assert "clear_shelf_volumes" not in names
+    assert "delete_uploaded_book" not in names
 
 
 async def test_env_var_true_exposes_and_runs_clear_shelf_volumes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(ALLOW_CLEAR_SHELF_ENV, "true")
+    monkeypatch.delenv(ALLOW_DELETE_UPLOADED_ENV, raising=False)
     assert is_clear_shelf_enabled() is True
 
     server = create_server(client=_mock_client())
     names = {t.name for t in await server.list_tools()}
     assert "clear_shelf_volumes" in names
-    assert len(names) == 13
+    assert len(names) == 21
 
     result = await server.call_tool("clear_shelf_volumes", {"shelf_id": "1001"})
     payload = _extract_payload(result)
@@ -103,6 +144,41 @@ async def test_runtime_guard_blocks_clear_shelf_if_env_disabled_later(
     monkeypatch.setenv(ALLOW_CLEAR_SHELF_ENV, "false")
     with pytest.raises(ToolError, match="clear_shelf_volumes is disabled"):
         await server.call_tool("clear_shelf_volumes", {"shelf_id": "1001"})
+
+
+async def test_delete_uploaded_book_env_gate_and_runtime_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(ALLOW_CLEAR_SHELF_ENV, raising=False)
+    monkeypatch.setenv(ALLOW_DELETE_UPLOADED_ENV, "true")
+    assert is_delete_uploaded_enabled() is True
+
+    server = create_server(client=_mock_client())
+    names = {t.name for t in await server.list_tools()}
+    assert "delete_uploaded_book" in names
+    assert len(names) == 21
+
+    result = await server.call_tool("delete_uploaded_book", {"volume_id": "up1"})
+    assert _extract_payload(result) == {"status": "deleted", "volumeId": "up1"}
+
+    monkeypatch.setenv(ALLOW_DELETE_UPLOADED_ENV, "false")
+    with pytest.raises(ToolError, match="delete_uploaded_book is disabled"):
+        await server.call_tool("delete_uploaded_book", {"volume_id": "up1"})
+
+
+async def test_call_search_my_library_and_user_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(ALLOW_CLEAR_SHELF_ENV, raising=False)
+    monkeypatch.delenv(ALLOW_DELETE_UPLOADED_ENV, raising=False)
+    server = create_server(client=_mock_client())
+
+    lib = _extract_payload(await server.call_tool("search_my_library", {"query": "homo"}))
+    assert lib["matchCount"] == 1
+    assert lib["volumes"][0]["id"] == "v1"
+
+    settings = _extract_payload(await server.call_tool("get_user_settings", {}))
+    assert settings["notesExport"]["isEnabled"] is True
 
 
 async def test_call_list_bookshelves_tool(monkeypatch: pytest.MonkeyPatch) -> None:
